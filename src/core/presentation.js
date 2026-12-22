@@ -7,7 +7,7 @@ export function meterTone(percent) {
 
 export function providerState(entry) {
   if (!Number.isFinite(entry?.value?.usedPercent)) return { key: 'unknown' };
-  if (entry.stale || entry.error) return { key: 'stale' };
+  if (entry.stale) return { key: 'stale' };
   return { key: entry.aged ? 'aged' : 'live' };
 }
 

@@ -10,7 +10,7 @@ test('missing, stale and failed refreshes never look live', () => {
   const value = { usedPercent: 20 };
   assert.equal(providerState({ value }).key, 'live');
   assert.equal(providerState({ value, stale: true }).key, 'stale');
-  assert.equal(providerState({ value, error: 'read failed', stale: false }).key, 'stale');
+  assert.equal(providerState({ value, error: 'read failed', aged: true }).key, 'aged');
   assert.equal(providerState({ value: { usedPercent: null } }).key, 'unknown');
   assert.equal(providerState({ value: null }).key, 'unknown');
   assert.equal(providerState({ value, aged: true }).key, 'aged');

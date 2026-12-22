@@ -558,3 +558,21 @@ test('la superficie elimina la X y ofrece un selector de proveedores', async () 
   assert.match(css, /@keyframes window-in/);
   assert.doesNotMatch(css, /@keyframes [\w-]+\s*\{[^@]*filter/);
 });
+
+test('un conteo en curso no escribe sobre un dato que dejó de ser válido', async () => {
+  const h = await settingsHarness();
+  const figure = { innerHTML: '' };
+  h.elements['#providers'].querySelector = () => figure;
+  h.call("countUp('claude', 'capsule', 10); countUp('claude', 'capsule', 60)");
+  await h.clock.advance(100);
+  figure.innerHTML = 'Stale';
+  h.call("countUp('claude', 'capsule', null)");
+  await h.clock.advance(600);
+  assert.equal(figure.innerHTML, 'Stale');
+
+  h.call("countUp('claude', 'capsule', 20); countUp('claude', 'capsule', 50)");
+  await h.clock.advance(100);
+  h.call("countUp('claude', 'capsule', 50)");
+  await h.clock.advance(600);
+  assert.equal(figure.innerHTML, '50<span>%</span>', 'un redibujo con el mismo valor deja terminar el conteo');
+});

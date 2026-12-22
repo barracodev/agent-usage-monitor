@@ -278,3 +278,15 @@ test('ambos clientes aceptan solo la semanal y rechazan si ninguna ventana es vÃ
     } finally { client.close(); }
   }
 });
+
+test('un error tardÃ­o del proceso descartado no queda sin atender', async () => {
+  const children = [];
+  const client = data.createClaudeClient({ spawnCliImpl: () => fakeClaude(children) });
+  await client.read();
+  client.close();
+  assert.doesNotThrow(() => {
+    children[0].stdin.emit('error', new Error('EPIPE'));
+    children[0].emit('error', new Error('kill EPERM'));
+    children[0].emit('error', new Error('kill EPERM'));
+  });
+});
