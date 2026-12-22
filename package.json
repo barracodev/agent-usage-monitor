@@ -1,7 +1,7 @@
 {
   "name": "agent-usage-monitor",
   "version": "0.1.0",
-  "description": "Floating five-hour usage monitor for Claude Code and Codex",
+  "description": "Floating session and weekly usage monitor for Claude Code and Codex",
   "type": "module",
   "main": "src/main/index.js",
   "author": "barracodev",
@@ -10,23 +10,36 @@
     "start": "electron .",
     "test": "node --test",
     "test:visual": "electron scripts/visual-check.mjs",
-    "check": "node --check src/main/index.js && node --check src/main/data.js && node --check src/main/process.js && node --check src/main/preload.cjs && node --check src/core/limits.js && node --check src/core/presentation.js && node --check src/renderer/app.js",
+    "check": "node --check src/main/index.js && node --check src/main/data.js && node --check src/main/process.js && node --check src/main/preload.cjs && node --check src/core/limits.js && node --check src/core/motion.js && node --check src/core/presentation.js && node --check src/renderer/app.js",
     "dist": "npm test && npm run check && electron-builder --win nsis portable"
   },
   "devDependencies": {
-    "electron": "44.2.0",
-    "electron-builder": "26.15.3"
+    "electron": "44.13.3",
+    "electron-builder": "26.18.0"
   },
   "build": {
     "appId": "dev.barracodev.agentusagemonitor",
     "productName": "Agent Usage Monitor",
     "asar": true,
-    "asarUnpack": ["node_modules/@hicccc77/electron-liquid-glass/**/*"],
-    "files": ["src/**/*", "assets/icon.ico", "package.json", "README.md", "LICENSE"],
-    "directories": { "output": "dist" },
+    "asarUnpack": [
+      "node_modules/@hicccc77/electron-liquid-glass/**/*"
+    ],
+    "files": [
+      "src/**/*",
+      "assets/icon.ico",
+      "package.json",
+      "README.md",
+      "LICENSE"
+    ],
+    "directories": {
+      "output": "dist"
+    },
     "win": {
       "icon": "assets/icon.ico",
-      "target": ["nsis", "portable"]
+      "target": [
+        "nsis",
+        "portable"
+      ]
     },
     "portable": {
       "artifactName": "Agent-Usage-Monitor-${version}-${arch}-portable.${ext}"
