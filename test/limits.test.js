@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CLAUDE_STALE_MS,
+  FAILURE_GRACE_MS,
   formatReset,
   isStale,
   normalizeClaudeUsage,
@@ -70,7 +71,6 @@ test('projectClaude dims old data and hides an expired window without inventing 
   assert.equal(projectClaude({ value, fetchedAt: now - 1000 }, now).aged, false);
   const reset = projectClaude({ value, fetchedAt: value.fetchedAt }, now + 60000);
   assert.deepEqual([reset.value, reset.aged, reset.stale], [null, false, true]);
-  assert.equal(projectClaude({ value, fetchedAt: now, error: 'x' }, now).stale, true);
   assert.equal(projectClaude({ value: null }, now).stale, false);
 });
 
@@ -126,4 +126,19 @@ test('el reinicio semanal incluye el día local sin cambiar el formato de sesió
   assert.equal(formatReset(at, true), 'mié 9:59pm');
   assert.equal(formatReset(at), '9:59pm');
   assert.equal(formatReset(null, true), '—');
+});
+
+test('una lectura fallida atenúa el dato reciente y solo lo marca stale al pasar el margen', () => {
+  const now = 1800000000000;
+  const value = { usedPercent: 42, resetsAt: now + 3600000 };
+  for (const project of [projectClaude, projectCodex]) {
+    const recent = project({ value, fetchedAt: now - 61000, error: 'x' }, now);
+    assert.deepEqual([recent.value.usedPercent, recent.stale, recent.aged], [42, false, true]);
+    const old = project({ value, fetchedAt: now - FAILURE_GRACE_MS - 1, error: 'x' }, now);
+    assert.deepEqual([old.stale, old.aged], [true, false]);
+    const missing = project({ value: null, error: 'x' }, now);
+    assert.deepEqual([missing.stale, missing.aged], [false, false]);
+    const expired = project({ value: { ...value, resetsAt: now }, fetchedAt: now - 1000, error: 'x' }, now);
+    assert.deepEqual([expired.value, expired.stale, expired.aged], [null, true, false]);
+  }
 });

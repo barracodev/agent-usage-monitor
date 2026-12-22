@@ -1,5 +1,7 @@
 export const CLAUDE_STALE_MS = 30 * 60 * 1000;
 export const CODEX_STALE_MS = 10 * 60 * 1000;
+// Una lectura fallida no invalida un dato así de reciente: se atenúa en vez de ocultarse.
+export const FAILURE_GRACE_MS = 5 * 60 * 1000;
 
 function toPercent(value) {
   if ((typeof value !== 'number' && typeof value !== 'string') || (typeof value === 'string' && !value.trim())) return null;
@@ -45,13 +47,15 @@ export function isStale(fetchedAt, maxAgeMs, now = Date.now()) {
 export function projectClaude(entry, now = Date.now()) {
   const value = entry.value;
   if (value?.resetsAt && value.resetsAt <= now) return { ...entry, value: null, stale: true, aged: false };
-  return { ...entry, fetchedAt: entry.fetchedAt || null, stale: Boolean(value && entry.error), aged: Boolean(value) && isStale(entry.fetchedAt, CLAUDE_STALE_MS, now) };
+  const stale = Boolean(value && entry.error) && isStale(entry.fetchedAt, FAILURE_GRACE_MS, now);
+  return { ...entry, fetchedAt: entry.fetchedAt || null, stale, aged: Boolean(value) && !stale && (Boolean(entry.error) || isStale(entry.fetchedAt, CLAUDE_STALE_MS, now)) };
 }
 
 export function projectCodex(entry, now = Date.now()) {
   const value = entry.value;
-  if (value?.resetsAt && value.resetsAt <= now) return { ...entry, value: null, stale: true };
-  return { ...entry, fetchedAt: entry.fetchedAt || null, stale: Boolean(value) && (Boolean(entry.error) || isStale(entry.fetchedAt, CODEX_STALE_MS, now)) };
+  if (value?.resetsAt && value.resetsAt <= now) return { ...entry, value: null, stale: true, aged: false };
+  const stale = Boolean(value) && isStale(entry.fetchedAt, entry.error ? FAILURE_GRACE_MS : CODEX_STALE_MS, now);
+  return { ...entry, fetchedAt: entry.fetchedAt || null, stale, aged: Boolean(value && entry.error) && !stale };
 }
 
 export function formatReset(resetAt, includeDay = false) {

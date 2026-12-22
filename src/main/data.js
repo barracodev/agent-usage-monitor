@@ -1,6 +1,6 @@
 import readline from 'node:readline';
 import { normalizeClaudeUsage, normalizeCodexUsage } from '../core/limits.js';
-import { spawnCli } from './process.js';
+import { killTree, spawnCli } from './process.js';
 
 const MAX_RPC_LINES = 500;
 
@@ -27,14 +27,17 @@ export function createClaudeClient(options = {}) {
     const child = spawnImpl('claude', ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--safe-mode', '--strict-mcp-config'], { stdio: ['pipe', 'pipe', 'ignore'], env });
     const current = { child, pending: new Map(), seen: 0 };
     const lines = readline.createInterface({ input: child.stdout });
-    current.stop = error => {
+    current.stop = (error, wait = false) => {
       if (server !== current) return;
       server = null;
       lines.close();
       child.stdout?.removeAllListeners();
       child.stdin?.removeAllListeners('error');
+      // Un error tardío del proceso descartado no debe tumbar la app.
+      child.stdin?.on('error', () => {});
+      child.on('error', () => {});
       try { child.stdin?.end(); } catch { /* cerrado */ }
-      try { child.kill(); } catch { /* cerrado */ }
+      try { killTree(child, wait); } catch { /* cerrado */ }
       child.unref?.();
       for (const pending of current.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
       current.pending.clear();
@@ -74,7 +77,7 @@ export function createClaudeClient(options = {}) {
     return limits;
   }
 
-  return { read, close: () => server?.stop(new Error('Claude Code cerrado')) };
+  return { read, close: wait => server?.stop(new Error('Claude Code cerrado'), wait) };
 }
 
 function codexLimitsFrom(message) {
@@ -110,14 +113,17 @@ export function createCodexClient(options = {}) {
     const child = spawnImpl('codex', ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] });
     const current = { child, pending: new Map(), seen: 0 };
     const lines = readline.createInterface({ input: child.stdout });
-    current.stop = error => {
+    current.stop = (error, wait = false) => {
       if (server !== current) return;
       server = null;
       lines.close();
       child.stdout?.removeAllListeners();
       child.stdin?.removeAllListeners('error');
+      // Un error tardío del proceso descartado no debe tumbar la app.
+      child.stdin?.on('error', () => {});
+      child.on('error', () => {});
       try { child.stdin?.end(); } catch { /* cerrado */ }
-      try { child.kill(); } catch { /* cerrado */ }
+      try { killTree(child, wait); } catch { /* cerrado */ }
       child.unref?.();
       for (const request of current.pending.values()) { clearTimeout(request.timer); request.reject(error); }
       current.pending.clear();
@@ -156,5 +162,5 @@ export function createCodexClient(options = {}) {
     return request(current, 'account/rateLimits/read', { excludeResetCreditDetails: true }, codexLimitsFrom);
   }
 
-  return { read, close: () => server?.stop(new Error('Codex app-server cerrado')) };
+  return { read, close: wait => server?.stop(new Error('Codex app-server cerrado'), wait) };
 }

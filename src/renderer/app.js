@@ -202,7 +202,10 @@ function countUp(key, view, to) {
   const memory = `${key}:${view}`;
   const from = seen[memory];
   seen[memory] = to;
-  if (reduceMotion || !Number.isFinite(from) || !Number.isFinite(to) || from === to) return;
+  if (from === to) return;
+  // Antes de cualquier salida: un conteo en curso no debe escribir sobre un dato que dejó de valer.
+  cancelAnimationFrame(tweens[memory]);
+  if (reduceMotion || !Number.isFinite(from) || !Number.isFinite(to)) return;
   const selector = `[data-provider="${key}"] ${view === 'detail' ? '.detail-figure' : '.figure'}`;
   const write = value => { const figure = providers.querySelector(selector); if (figure) figure.innerHTML = view === 'detail' ? `${value}%` : `${value}<span>%</span>`; };
   const startedAt = performance.now();
@@ -211,7 +214,6 @@ function countUp(key, view, to) {
     write(Math.round(from + (to - from) * (1 - (1 - t) ** 3)));
     tweens[memory] = t < 1 ? requestAnimationFrame(step) : undefined;
   };
-  cancelAnimationFrame(tweens[memory]);
   write(from);
   tweens[memory] = requestAnimationFrame(step);
 }

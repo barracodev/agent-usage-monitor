@@ -124,7 +124,7 @@ test('el dashboard proyecta cada ventana por separado y comparte la antigüedad 
       }
       await h.call(`update('${provider}', async () => { throw new Error('Sin conexión'); })`);
       const failed = (await h.call('dashboard()')).limits[provider];
-      assert.equal(failed[active].stale, true);
+      assert.deepEqual([failed[active].stale, failed[active].aged], [false, true], 'un fallo aislado atenúa el dato reciente');
       assert.equal(failed[active].value.usedPercent, limits[active].value.usedPercent);
       assert.equal(failed[active].error, 'Sin conexión');
       assert.equal(failed[expired].error, 'Sin conexión');
@@ -530,7 +530,7 @@ test('detecta proveedores, abre solo sus instrucciones y no expone cierre por IP
     path: { dirname: () => '', join: (...parts) => parts.join('/') }, fileURLToPath: () => '',
     createClaudeClient: () => ({}), createCodexClient: () => ({}),
     projectClaude: value => value, projectCodex: value => value,
-    resolveExecutable: name => name === 'claude' ? 'C:/bin/claude.exe' : null,
+    resolveExecutable: name => name === 'claude' ? 'C:/bin/claude.exe' : null, refreshPath: async () => false,
     shell: { openExternal: async url => { opened.push(url); } },
     app: { requestSingleInstanceLock: () => false, quit() {}, getPath: () => '' },
     ipcMain: { handle: (channel, fn) => { handlers[channel] = fn; }, on() {} }, contents,
@@ -587,4 +587,86 @@ test('crea una bandeja para mostrar y cerrar la app', async () => {
   const initialQuit = quit;
   template[2].click();
   assert.equal(quit, initialQuit + 1);
+});
+
+test('la detección de CLI no recorre el PATH en cada lectura y encuentra una recién instalada', async () => {
+  const h = await startupHarness();
+  const lookups = [];
+  let installed = false;
+  let refreshes = 0;
+  h.context.resolveExecutable = name => { lookups.push(name); return name === 'codex' && !installed ? null : name.startsWith('C:/') ? name : `C:/bin/${name}.cmd`; };
+  h.context.refreshPath = async () => { refreshes++; return installed; };
+  const states = () => JSON.parse(JSON.stringify(h.call('detectedProviders().map(provider => provider.installed)')));
+  assert.deepEqual(states(), [true, false]);
+  assert.deepEqual(lookups, ['claude', 'codex']);
+  states();
+  assert.equal(lookups.length, 2, 'dentro del intervalo se reutiliza el resultado');
+  installed = true;
+  h.call('nextProviderScan = 0');
+  assert.deepEqual(states(), [true, true]);
+  assert.deepEqual(lookups.slice(2), ['C:/bin/claude.cmd', 'codex'], 'una CLI encontrada solo se comprueba en su ruta');
+  assert.equal(refreshes, 1, 'el PATH del sistema solo se relee si falta una CLI');
+});
+
+test('un proveedor oculto deja de consultarse y se reanuda al mostrarlo', async () => {
+  const h = await startupHarness();
+  const reads = { claude: 0, codex: 0 };
+  const closed = [];
+  h.context.probe = key => ({ read: async () => { reads[key]++; return { session: { usedPercent: 1 }, weekly: null, fetchedAt: Date.now() }; }, close: () => closed.push(key) });
+  h.call("Object.assign(claude, probe('claude')); Object.assign(codex, probe('codex')); watchCodex = () => {}");
+  await h.start(); h.layout(['claude', 'codex']);
+  h.call('polling = true; void pollClaude(); void pollCodex()');
+  await h.clock.advance(31000);
+  assert.deepEqual(reads, { claude: 1, codex: 3 });
+  h.layout(['claude']);
+  assert.deepEqual(closed, ['codex']);
+  await h.clock.advance(120000);
+  assert.equal(reads.codex, 3);
+  assert.equal(reads.claude, 3);
+  h.layout(['claude', 'codex']);
+  await h.clock.advance(100);
+  assert.equal(reads.codex, 4, 'mostrarlo lee de inmediato');
+  await h.clock.advance(15000);
+  assert.equal(reads.codex, 5);
+});
+
+test('quitar una pantalla devuelve el widget al área visible, plegado o desplegado', async () => {
+  for (const expanded of [false, true]) {
+    const displays = [{ x: 0, y: 0, width: 1920, height: 1040 }, { x: 1920, y: 0, width: 1920, height: 1040 }];
+    const h = await startupHarness({ saved: { x: 3000, y: 500 }, displays });
+    const listeners = {};
+    h.context.screen.on = (name, fn) => { listeners[name] = fn; };
+    await h.start(); h.layout(['claude', 'codex']);
+    h.call('watchDisplays()');
+    if (expanded) h.invoke('monitor:layout', { expanded: true, selectorOpen: false, reduceMotion: true, providers: ['claude', 'codex'] });
+    const before = h.bounds();
+    const sent = [];
+    h.window().webContents.send = (...args) => sent.push(args);
+    displays.pop();
+    listeners['display-removed'](); listeners['display-metrics-changed']();
+    await h.clock.advance(400);
+    const after = h.bounds();
+    assert.deepEqual([after.width, after.height], [before.width, before.height]);
+    assert.ok(after.x >= 0 && after.x + after.width <= 1920 && after.y >= 0 && after.y + after.height <= 1040, JSON.stringify(after));
+    const host = h.window().getBounds();
+    assert.ok(host.x >= 0 && host.x + host.width <= 1920);
+    assert.equal(sent.filter(([name]) => name === 'monitor:surface').length, 1, 'los eventos seguidos se agrupan');
+    assert.equal(h.files.size, 0, 'recolocar por la pantalla no reemplaza la posición elegida');
+  }
+});
+
+test('un renderer caído se recarga sin capturar clics y se detiene ante caídas repetidas', async () => {
+  const h = await startupHarness();
+  await h.start();
+  let reloads = 0;
+  const contents = h.window().webContents;
+  contents.reload = () => { reloads++; };
+  h.window().setIgnoreMouseEvents(false);
+  contents.emit('render-process-gone', {}, { reason: 'clean-exit' });
+  assert.equal(reloads, 0);
+  contents.emit('render-process-gone', {}, { reason: 'crashed' });
+  assert.equal(reloads, 1);
+  assert.equal(h.window().ignoresMouse, true);
+  for (let i = 0; i < 5; i++) contents.emit('render-process-gone', {}, { reason: 'crashed' });
+  assert.equal(reloads, 3);
 });

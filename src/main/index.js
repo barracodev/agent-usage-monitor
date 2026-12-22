@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { projectClaude, projectCodex } from '../core/limits.js';
 import { MOTION_MS, motionRect } from '../core/motion.js';
 import { createClaudeClient, createCodexClient } from './data.js';
-import { resolveExecutable } from './process.js';
+import { refreshPath, resolveExecutable } from './process.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const WINDOW_MARGIN = { width: 56, height: 56 };
@@ -29,6 +29,9 @@ const CLAUDE_POLL_MS = 60000;
 const CODEX_POLL_MS = 15000;
 const CODEX_RETRY_MS = 60000;
 const CODEX_KICK_MS = 2000;
+const PROVIDER_SCAN_MS = 30000;
+const DISPLAY_SETTLE_MS = 300;
+const RENDERER_CRASHES = { limit: 3, windowMs: 60000 };
 const PROVIDERS = Object.freeze([
   { key: 'claude', name: 'Claude', command: 'claude', installUrl: 'https://code.claude.com/docs/en/getting-started' },
   { key: 'codex', name: 'Codex', command: 'codex', installUrl: 'https://learn.chatgpt.com/docs/codex/cli' },
@@ -63,13 +66,27 @@ let codexRead = null;
 let codexWatcher = null;
 let claudeTimer;
 let claudeRead = null;
+let polling = false;
+let displayTimer;
+let nextProviderScan = 0;
+let rendererCrashes = [];
+const located = new Map();
 const claude = createClaudeClient();
 const codex = createCodexClient();
 let limitsCache = { claude: { value: null }, codex: { value: null } };
 const settingsPath = () => path.join(app.getPath('userData'), 'window.json');
 
+// Recorrer el PATH bloquea el proceso principal decenas de ms: se busca cada PROVIDER_SCAN_MS y una
+// CLI ya encontrada solo se comprueba en su ruta.
 function detectedProviders() {
-  return PROVIDERS.map(({ key, name, command }) => ({ key, name, installed: Boolean(resolveExecutable(command)) }));
+  if (Date.now() >= nextProviderScan) {
+    nextProviderScan = Date.now() + PROVIDER_SCAN_MS;
+    for (const { key, command } of PROVIDERS) located.set(key, (located.get(key) && resolveExecutable(located.get(key))) || resolveExecutable(command));
+    if ([...located.values()].includes(null)) {
+      void refreshPath().then(changed => { if (changed) { nextProviderScan = 0; return publish(); } }).catch(() => {});
+    }
+  }
+  return PROVIDERS.map(({ key, name }) => ({ key, name, installed: Boolean(located.get(key)) }));
 }
 function normalizeProviderKeys(keys) {
   if (!Array.isArray(keys)) throw new Error('Proveedores de panel inválidos');
@@ -319,8 +336,18 @@ async function createWindow() {
   });
   mainWindow.on('closed', () => { cancelMotion(); glassPanel?.destroy(); glassPanel = null; mainWindow = null; surfaceBounds = null; hostReady = false; });
   mainWindow.webContents.on('did-finish-load', () => { if (!initialPosition) applyLayout({ expanded: false, selectorOpen: false, reduceMotion: true, providers: panelLayout.providers }); mainWindow.webContents.send('monitor:glass', glassLightText); });
+  mainWindow.webContents.on('render-process-gone', recoverRenderer);
   await mainWindow.loadFile(path.join(dirname, '..', 'renderer', 'index.html'));
   mainWindow.show();
+}
+function recoverRenderer(_event, details) {
+  if (quitting || details?.reason === 'clean-exit' || !mainWindow || mainWindow.isDestroyed()) return;
+  const now = Date.now();
+  rendererCrashes = [...rendererCrashes.filter(at => now - at < RENDERER_CRASHES.windowMs), now];
+  if (rendererCrashes.length > RENDERER_CRASHES.limit) { console.error('El renderer se cae repetidamente; no se recarga más.'); return; }
+  // El renderer nuevo arranca plegado y sin puntero encima.
+  mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  mainWindow.webContents.reload();
 }
 async function update(key, read) {
   try {
@@ -357,9 +384,21 @@ async function publish() {
 function readClaude() {
   return claudeRead ||= update('claude', () => claude.read()).then(publish).finally(() => { claudeRead = null; });
 }
+// Un proveedor oculto no se consulta; al mostrarlo, applyLayout reanuda sus lecturas.
+const isShown = key => panelLayout.providers.includes(key);
+function syncPolling(previous) {
+  if (!polling) return;
+  for (const [key, client, poll] of [['claude', claude, pollClaude], ['codex', codex, pollCodex]]) {
+    if (isShown(key) === previous.includes(key)) continue;
+    if (isShown(key)) void poll();
+    else client.close();
+  }
+}
 async function pollClaude() {
   clearTimeout(claudeTimer);
+  if (!isShown('claude')) return;
   await readClaude();
+  clearTimeout(claudeTimer);
   claudeTimer = setTimeout(() => void pollClaude(), CLAUDE_POLL_MS);
 }
 // Lecturas solapadas comparten la que está en curso.
@@ -371,14 +410,16 @@ function readCodex() {
 function watchCodex() {
   if (codexWatcher) return;
   const sessions = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
-  try { codexWatcher = watch(sessions, { recursive: true }, () => { codexKick ||= setTimeout(() => { codexKick = null; void readCodex(); }, CODEX_KICK_MS); }); }
+  try { codexWatcher = watch(sessions, { recursive: true }, () => { codexKick ||= setTimeout(() => { codexKick = null; if (isShown('codex')) void readCodex(); }, CODEX_KICK_MS); }); }
   catch { return; }
   codexWatcher.on('error', () => { codexWatcher.close(); codexWatcher = null; });
 }
 async function pollCodex() {
   clearTimeout(codexTimer);
+  if (!isShown('codex')) return;
   watchCodex();
   const ok = await readCodex();
+  clearTimeout(codexTimer);
   codexTimer = setTimeout(() => void pollCodex(), ok ? CODEX_POLL_MS : CODEX_RETRY_MS);
 }
 // Arranca con Windows. Se registra solo si falta para no reactivarlo si el usuario lo desactivó en
@@ -434,7 +475,9 @@ function applyLayout(layout) {
   // Solo abrir rebota: al cerrar, pasarse dejaría la superficie más chica que la cápsula.
   const opening = directionChanged && next.expanded;
   const duration = initialPosition || layout.reduceMotion ? 0 : opening ? MOTION_MS.open : directionChanged ? MOTION_MS.close : MOTION_MS.resize;
+  const previousProviders = panelLayout.providers;
   panelLayout = next;
+  syncPolling(previousProviders);
   initialPosition = null;
   layoutTarget = placed;
   if (!hostReady) {
@@ -461,8 +504,7 @@ handle('monitor:motion', async () => {
   let motion;
   do { motion = boundsMotion; await motion; } while (motion !== boundsMotion);
 });
-handle('monitor:move', (x, y) => {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Posición inválida');
+function moveSurface(x, y) {
   cancelMotion();
   ++boundsAnimation;
   initialPosition = null;
@@ -475,17 +517,36 @@ handle('monitor:move', (x, y) => {
   surfacePixels = null;
   const motion = animateBounds(target, target, 0);
   mainWindow.webContents.send('monitor:surface', motion);
-  schedulePositionSave();
   if (panelLayout.expanded) {
     const bounds = getSurfaceBounds();
     layoutPlacement = placementFor(bounds, screen.getDisplayMatching(bounds).workArea);
   }
+}
+handle('monitor:move', (x, y) => {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Posición inválida');
+  moveSurface(x, y);
+  schedulePositionSave();
 });
+// Al quitar una pantalla o cambiar su escala o resolución, vuelve a colocar la superficie dentro del
+// área visible y rehace ventana, cristal y contorno con la escala nueva.
+function relocate() {
+  // Con initialPosition pendiente, el primer layout del renderer ya coloca y acota.
+  if (!mainWindow || mainWindow.isDestroyed() || initialPosition) return;
+  const bounds = layoutTarget || getSurfaceBounds();
+  const size = layoutSize();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  moveSurface(Math.max(area.x, Math.min(bounds.x, area.x + area.width - size.width)), Math.max(area.y, Math.min(bounds.y, area.y + area.height - size.height)));
+}
+function watchDisplays() {
+  // Windows emite varios eventos por cambio y reubica la ventana mientras tanto.
+  const settle = () => { clearTimeout(displayTimer); displayTimer = setTimeout(relocate, DISPLAY_SETTLE_MS); };
+  for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(name, settle);
+}
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { mainWindow?.show(); mainWindow?.focus(); });
   app.on('web-contents-created', (_event, contents) => harden(contents));
   app.on('before-quit', () => { quitting = true; });
-  app.whenReady().then(() => { startAtLogin(); createTray(); void pollClaude(); void pollCodex(); return createWindow(); }).catch(error => { dialog.showErrorBox('Agent Usage Monitor', error.message); app.quit(); });
-  app.on('will-quit', () => { clearTimeout(claudeTimer); clearTimeout(codexTimer); clearTimeout(codexKick); codexWatcher?.close(); claude.close(); codex.close(); glass.shutdown(); });
+  app.whenReady().then(() => { startAtLogin(); createTray(); watchDisplays(); polling = true; void pollClaude(); void pollCodex(); return createWindow(); }).catch(error => { dialog.showErrorBox('Agent Usage Monitor', error.message); app.quit(); });
+  app.on('will-quit', () => { clearTimeout(claudeTimer); clearTimeout(codexTimer); clearTimeout(codexKick); clearTimeout(displayTimer); codexWatcher?.close(); claude.close(true); codex.close(true); glass.shutdown(); });
 }
